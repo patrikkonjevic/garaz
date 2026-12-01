@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <meta name="theme-color" content="#12090b" />
+  <meta name="theme-color" content="#110e0c" />
   <title>Moje Garáž</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/png" href="icon.png" />
@@ -11,8 +11,8 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <style>
     :root {
-      --bg: #12090b; --card: #1f1114; --card-2: #2c171c; --border: #422229;
-      --text: #faf5f6; --muted: #b8989f; --primary: #dc2626;
+      --bg: #110e0c; --card: #1d1714; --card-2: #2a211c; --border: #40322a;
+      --text: #faf7f5; --muted: #b5a49b; --primary: #ff8000;
       --red: #ef4444; --orange: #f59e0b; --green: #10b981;
     }
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -26,7 +26,7 @@
     .auth-box p { margin: 0 0 20px; color: var(--muted); font-size: 14px; }
 
     /* Header */
-    header { position: sticky; top: 0; z-index: 20; background: rgba(15,23,42,0.92); backdrop-filter: blur(10px); border-bottom: 1px solid var(--border); padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    header { position: sticky; top: 0; z-index: 20; background: rgba(17, 14, 12, 0.92); backdrop-filter: blur(10px); border-bottom: 1px solid var(--border); padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
     .header-left { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
     select.veh-select { background: var(--card); color: var(--text); border: 1px solid var(--border); padding: 8px 10px; border-radius: 10px; font-weight: 600; font-size: 15px; max-width: 170px; }
     .odo-pill { background: var(--card-2); border: 1px solid var(--border); color: var(--text); padding: 6px 10px; border-radius: 99px; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap; }
@@ -74,7 +74,7 @@
     .nav-item { background: transparent; border: none; color: var(--muted); display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 11px; font-weight: 600; cursor: pointer; padding: 4px 8px; }
     .nav-item.active { color: var(--primary); }
     .nav-ico { font-size: 20px; }
-    .fab { position: fixed; right: 18px; bottom: 78px; width: 54px; height: 54px; border-radius: 50%; background: var(--primary); color: #fff; border: none; font-size: 28px; box-shadow: 0 6px 20px rgba(37,99,235,0.45); cursor: pointer; z-index: 25; display: flex; align-items: center; justify-content: center; }
+    .fab { position: fixed; right: 18px; bottom: 78px; width: 54px; height: 54px; border-radius: 50%; background: var(--primary); color: #fff; border: none; font-size: 28px; box-shadow: 0 6px 20px rgba(255, 128, 0, 0.45); cursor: pointer; z-index: 25; display: flex; align-items: center; justify-content: center; }
 
     /* Modal, Toast & Bars */
     .modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.7); z-index: 40; display: flex; align-items: flex-end; justify-content: center; }
