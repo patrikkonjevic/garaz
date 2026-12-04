@@ -25,6 +25,9 @@
     .auth-box h1 { margin: 0 0 6px; font-size: 24px; }
     .auth-box p { margin: 0 0 20px; color: var(--muted); font-size: 14px; }
 
+    /* Offline / Sync Banner */
+    #sync-bar { background: rgba(245, 158, 11, 0.16); border-bottom: 1px solid rgba(245, 158, 11, 0.35); color: #fcd34d; font-size: 12px; font-weight: 600; padding: 8px 16px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+
     /* Header */
     header { position: sticky; top: 0; z-index: 20; background: rgba(17, 14, 12, 0.92); backdrop-filter: blur(10px); border-bottom: 1px solid var(--border); padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
     .header-left { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
@@ -107,6 +110,10 @@
 
   <!-- APP -->
   <div id="app-screen" class="hidden">
+    <div id="sync-bar" class="hidden">
+      <span id="sync-text">📡 Offline režim</span>
+      <button id="sync-now-btn" class="btn btn-sm btn-sec hidden" onclick="syncQueue()">🔄 Synchronizovat</button>
+    </div>
     <header>
       <div class="header-left">
         <select id="vehicle-select" class="veh-select"></select>
@@ -141,6 +148,9 @@
     const SUPABASE_ANON_KEY = 'sb_publishable_ONTmaq5lpo-fjChiIx0fUQ_j6RKNtHT';
 
     const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    const CACHE_KEY = 'garaz_cache_v1';
+    const QUEUE_KEY = 'garaz_sync_queue_v1';
 
     const CAT_LABELS = {
       fuel: '⛽ Palivo',
@@ -184,7 +194,7 @@
       el.textContent = msg;
       el.style.background = isErr ? '#ef4444' : '#10b981';
       el.classList.remove('hidden');
-      setTimeout(() => el.classList.add('hidden'), 2600);
+      setTimeout(() => el.classList.add('hidden'), 2800);
     }
 
     function copyText(text, label) {
@@ -206,13 +216,157 @@
       if (e.target.id === 'modal-backdrop') closeModal();
     });
 
+    // ================= OFFLINE CACHE & SYNC QUEUE =================
+    function saveCache() {
+      const snapshot = {
+        vehicles: state.vehicles,
+        vehicleId: state.vehicleId,
+        byVehicle: JSON.parse(localStorage.getItem(CACHE_KEY) || '{}').byVehicle || {}
+      };
+      if (state.vehicleId) {
+        snapshot.byVehicle[state.vehicleId] = {
+          rules: state.rules,
+          services: state.services,
+          fuels: state.fuels,
+          tires: state.tires,
+          issues: state.issues,
+          docs: state.docs
+        };
+      }
+      localStorage.setItem(CACHE_KEY, JSON.stringify(snapshot));
+    }
+
+    function loadCache() {
+      try {
+        const raw = localStorage.getItem(CACHE_KEY);
+        if (!raw) return false;
+        const snap = JSON.parse(raw);
+        state.vehicles = snap.vehicles || [];
+        if (state.vehicles.length && !state.vehicles.find((v) => v.id === state.vehicleId)) {
+          state.vehicleId = snap.vehicleId || state.vehicles[0].id;
+        }
+        const vd = snap.byVehicle?.[state.vehicleId];
+        if (vd) {
+          state.rules = vd.rules || [];
+          state.services = vd.services || [];
+          state.fuels = vd.fuels || [];
+          state.tires = vd.tires || [];
+          state.issues = vd.issues || [];
+          state.docs = vd.docs || [];
+        }
+        return state.vehicles.length > 0;
+      } catch {
+        return false;
+      }
+    }
+
+    function getQueue() {
+      try { return JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]'); } catch { return []; }
+    }
+
+    function setQueue(q) {
+      localStorage.setItem(QUEUE_KEY, JSON.stringify(q));
+      updateSyncBar();
+    }
+
+    function enqueue(op) {
+      const q = getQueue();
+      q.push({ ...op, queuedAt: Date.now() });
+      setQueue(q);
+    }
+
+    function updateSyncBar() {
+      const bar = $('sync-bar');
+      const txt = $('sync-text');
+      const btn = $('sync-now-btn');
+      const qLen = getQueue().length;
+      const online = navigator.onLine;
+
+      if (!online) {
+        bar.classList.remove('hidden');
+        txt.textContent = qLen ? `📡 Offline • čeká k odeslání: ${qLen}` : '📡 Offline režim (uložená data)';
+        btn.classList.add('hidden');
+      } else if (qLen > 0) {
+        bar.classList.remove('hidden');
+        txt.textContent = `🔄 Čeká na synchronizaci: ${qLen}`;
+        btn.classList.remove('hidden');
+      } else {
+        bar.classList.add('hidden');
+      }
+    }
+
+    let syncing = false;
+    window.syncQueue = async function () {
+      if (syncing || !navigator.onLine) return;
+      const q = getQueue();
+      if (!q.length) return updateSyncBar();
+      syncing = true;
+      const remaining = [];
+      let syncedCount = 0;
+
+      for (const op of q) {
+        try {
+          let res;
+          if (op.action === 'insert') res = await sb.from(op.table).insert(op.payload);
+          else if (op.action === 'update') res = await sb.from(op.table).update(op.payload).eq('id', op.matchId);
+          else if (op.action === 'delete') res = await sb.from(op.table).delete().eq('id', op.matchId);
+          if (res?.error) throw res.error;
+          syncedCount++;
+        } catch (err) {
+          remaining.push(op);
+        }
+      }
+      setQueue(remaining);
+      syncing = false;
+      if (syncedCount > 0) {
+        toast(`Synchronizováno (${syncedCount})`);
+        await loadVehicles();
+      }
+    };
+
+    window.addEventListener('online', () => {
+      updateSyncBar();
+      syncQueue();
+    });
+    window.addEventListener('offline', updateSyncBar);
+
+    async function writeOrQueue({ table, action, payload, matchId, onLocal }) {
+      if (navigator.onLine) {
+        try {
+          let res;
+          if (action === 'insert') res = await sb.from(table).insert(payload);
+          else if (action === 'update') res = await sb.from(table).update(payload).eq('id', matchId);
+          else if (action === 'delete') res = await sb.from(table).delete().eq('id', matchId);
+          if (!res.error) return { ok: true, offline: false };
+          throw res.error;
+        } catch (err) {
+          if (navigator.onLine && err?.code) return { ok: false, error: err };
+        }
+      }
+      // Offline fallback
+      enqueue({ table, action, payload, matchId });
+      if (onLocal) onLocal();
+      saveCache();
+      renderHeader();
+      renderTab();
+      return { ok: true, offline: true };
+    }
+
     // ================= AUTH =================
     async function initAuth() {
+      updateSyncBar();
+      if (!navigator.onLine && loadCache()) {
+        $('auth-screen').classList.add('hidden');
+        $('app-screen').classList.remove('hidden');
+        renderHeader();
+        renderTab();
+        return;
+      }
       const { data: { session } } = await sb.auth.getSession();
       if (session) showApp();
       sb.auth.onAuthStateChange((_ev, sess) => {
         if (sess) showApp();
-        else {
+        else if (navigator.onLine) {
           $('app-screen').classList.add('hidden');
           $('auth-screen').classList.remove('hidden');
         }
@@ -229,16 +383,32 @@
       if (error) $('login-err').textContent = 'Chybné přihlášení: ' + error.message;
     });
 
-    $('logout-btn').addEventListener('click', () => sb.auth.signOut());
+    $('logout-btn').addEventListener('click', () => {
+      localStorage.removeItem(CACHE_KEY);
+      sb.auth.signOut();
+    });
 
     async function showApp() {
       $('auth-screen').classList.add('hidden');
       $('app-screen').classList.remove('hidden');
-      await loadVehicles();
+      if (loadCache()) {
+        renderHeader();
+        renderTab();
+      }
+      if (navigator.onLine) {
+        await syncQueue();
+        await loadVehicles();
+      }
     }
 
     // ================= DATA LOADING =================
     async function loadVehicles() {
+      if (!navigator.onLine) {
+        loadCache();
+        renderHeader();
+        renderTab();
+        return;
+      }
       const { data, error } = await sb.from('car_vehicles').select('*').order('created_at');
       if (error) return toast(error.message, true);
       state.vehicles = data || [];
@@ -259,6 +429,12 @@
     }
 
     async function loadVehicleData() {
+      if (!navigator.onLine) {
+        loadCache();
+        renderHeader();
+        renderTab();
+        return;
+      }
       const vid = state.vehicleId;
       const [r, s, f, t, i, d] = await Promise.all([
         sb.from('car_maintenance_rules').select('*').eq('vehicle_id', vid),
@@ -274,6 +450,7 @@
       state.tires = t.data || [];
       state.issues = i.data || [];
       state.docs = d.data || [];
+      saveCache();
       renderHeader();
       renderTab();
     }
@@ -307,10 +484,18 @@
       $('odo-form').onsubmit = async (e) => {
         e.preventDefault();
         const val = parseInt($('new-odo').value, 10);
-        await sb.from('car_vehicles').update({ current_odometer: val }).eq('id', v.id);
+        const res = await writeOrQueue({
+          table: 'car_vehicles',
+          action: 'update',
+          matchId: v.id,
+          payload: { current_odometer: val },
+          onLocal: () => { v.current_odometer = val; }
+        });
+        if (!res.ok) return toast(res.error.message, true);
         v.current_odometer = val;
+        saveCache();
         closeModal();
-        toast('Tachometr aktualizován');
+        toast(res.offline ? 'Uloženo offline (odešle se později)' : 'Tachometr aktualizován');
         renderHeader();
         renderTab();
       };
@@ -751,17 +936,25 @@
           specs: { oil: $('v-oil').value, tires: $('v-tires').value, wipers: $('v-wipers').value, bulbs: $('v-bulbs').value, battery: $('v-bat').value },
           emergency_contacts: { assistance: $('v-asist').value, mechanic: $('v-mech').value }
         };
-        const res = isEdit
-          ? await sb.from('car_vehicles').update(payload).eq('id', v.id)
-          : await sb.from('car_vehicles').insert(payload).select().single();
-        if (res.error) return toast(res.error.message, true);
-        if (!isEdit && res.data) {
+        if (!navigator.onLine && !isEdit) return toast('Nové auto přidej až budeš online', true);
+        if (isEdit) {
+          const res = await writeOrQueue({
+            table: 'car_vehicles', action: 'update', matchId: v.id, payload,
+            onLocal: () => Object.assign(v, payload)
+          });
+          if (!res.ok) return toast(res.error.message, true);
+          closeModal();
+          toast(res.offline ? 'Uloženo offline' : 'Uloženo');
+          if (!res.offline) loadVehicles();
+        } else {
+          const res = await sb.from('car_vehicles').insert(payload).select().single();
+          if (res.error) return toast(res.error.message, true);
           state.vehicleId = res.data.id;
           localStorage.setItem('garaz_veh_id', state.vehicleId);
+          closeModal();
+          toast('Uloženo');
+          loadVehicles();
         }
-        closeModal();
-        toast('Uloženo');
-        loadVehicles();
       };
     };
 
@@ -789,7 +982,7 @@
       `);
       $('rule-form').onsubmit = async (e) => {
         e.preventDefault();
-        const { error } = await sb.from('car_maintenance_rules').insert({
+        const payload = {
           vehicle_id: state.vehicleId,
           title: $('r-title').value.trim(),
           category: $('r-cat').value,
@@ -799,11 +992,15 @@
           interval_km: parseInt($('r-int-km').value, 10) || null,
           warn_days_before: parseInt($('r-wd').value, 10) || 30,
           warn_km_before: parseInt($('r-wk').value, 10) || 1000
+        };
+        const res = await writeOrQueue({
+          table: 'car_maintenance_rules', action: 'insert', payload,
+          onLocal: () => state.rules.push({ id: 'tmp_' + Date.now(), ...payload })
         });
-        if (error) return toast(error.message, true);
+        if (!res.ok) return toast(res.error.message, true);
         closeModal();
-        toast('Interval uložen');
-        loadVehicleData();
+        toast(res.offline ? 'Interval uložen offline' : 'Interval uložen');
+        if (!res.offline) loadVehicleData();
       };
     };
 
@@ -841,7 +1038,7 @@
           <label>Servis / stanice STK</label><input id="s-shop" />
           <label>Použité díly</label><input id="s-used" placeholder="např. Castrol 5W-30, filtr Mann" />
           <label>Poznámka</label><textarea id="s-desc"></textarea>
-          <label>Faktura / účtenka (foto nebo PDF)</label><input type="file" id="s-file" accept="image/*,.pdf" />
+          <label>Faktura / účtenka (jen online)</label><input type="file" id="s-file" accept="image/*,.pdf" />
           <button class="btn btn-block" style="margin-top:14px">Uložit záznam</button>
         </form>
       `);
@@ -850,15 +1047,16 @@
         let receiptPath = null;
         const file = $('s-file').files[0];
         if (file) {
+          if (!navigator.onLine) return toast('Fakturu (soubor) lze nahrát jen online – ulož záznam bez přílohy', true);
           receiptPath = `${state.vehicleId}/receipt_${Date.now()}_${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
           const up = await sb.storage.from('car-docs').upload(receiptPath, file);
           if (up.error) return toast('Chyba nahrávání: ' + up.error.message, true);
         }
         const dateVal = $('s-date').value;
         const odoVal = parseInt($('s-odo').value, 10) || null;
-        const { error } = await sb.from('car_service_logs').insert({
+        const payload = {
           vehicle_id: state.vehicleId,
-          rule_id: rule ? rule.id : null,
+          rule_id: rule && !String(rule.id).startsWith('tmp_') ? rule.id : null,
           title: $('s-title').value.trim(),
           category: $('s-cat').value,
           date: dateVal,
@@ -870,10 +1068,17 @@
           parts_used: $('s-used').value.trim(),
           description: $('s-desc').value.trim(),
           receipt_url: receiptPath
+        };
+        const res = await writeOrQueue({
+          table: 'car_service_logs', action: 'insert', payload,
+          onLocal: () => {
+            state.services.unshift({ id: 'tmp_' + Date.now(), ...payload });
+            if (odoVal && odoVal > (v.current_odometer || 0)) v.current_odometer = odoVal;
+          }
         });
-        if (error) return toast(error.message, true);
+        if (!res.ok) return toast(res.error.message, true);
 
-        if (rule) {
+        if (rule && !String(rule.id).startsWith('tmp_')) {
           const upd = { last_done_date: dateVal, last_done_km: odoVal };
           if (rule.interval_months) {
             const d = new Date(dateVal);
@@ -881,11 +1086,14 @@
             upd.next_due_date = d.toISOString().split('T')[0];
           }
           if (rule.interval_km && odoVal) upd.next_due_km = odoVal + rule.interval_km;
-          await sb.from('car_maintenance_rules').update(upd).eq('id', rule.id);
+          await writeOrQueue({
+            table: 'car_maintenance_rules', action: 'update', matchId: rule.id, payload: upd,
+            onLocal: () => Object.assign(rule, upd)
+          });
         }
         closeModal();
-        toast('Záznam uložen');
-        await loadVehicles();
+        toast(res.offline ? 'Servis uložen offline' : 'Záznam uložen');
+        if (!res.offline) await loadVehicles();
       };
     };
 
@@ -916,21 +1124,30 @@
         e.preventDefault();
         const lit = parseFloat($('f-lit').value);
         const cost = parseFloat($('f-cost').value);
-        const { error } = await sb.from('car_fuel_logs').insert({
+        const odo = parseInt($('f-odo').value, 10);
+        const payload = {
           vehicle_id: state.vehicleId,
           date: $('f-date').value,
-          odometer: parseInt($('f-odo').value, 10),
+          odometer: odo,
           liters: lit,
           total_cost: cost,
           price_per_liter: lit > 0 ? +(cost / lit).toFixed(2) : null,
           station_name: $('f-st').value.trim(),
           is_full_tank: $('f-full').checked,
           vat_deducted: $('f-vat').checked
+        };
+        const res = await writeOrQueue({
+          table: 'car_fuel_logs', action: 'insert', payload,
+          onLocal: () => {
+            state.fuels.unshift({ id: 'tmp_' + Date.now(), ...payload });
+            state.fuels.sort((a, b) => b.odometer - a.odometer);
+            if (odo > (v.current_odometer || 0)) v.current_odometer = odo;
+          }
         });
-        if (error) return toast(error.message, true);
+        if (!res.ok) return toast(res.error.message, true);
         closeModal();
-        toast('Tankování uloženo');
-        await loadVehicles();
+        toast(res.offline ? 'Tankování uloženo offline' : 'Tankování uloženo');
+        if (!res.offline) await loadVehicles();
       };
     };
 
@@ -947,22 +1164,37 @@
       `);
       $('iss-form').onsubmit = async (e) => {
         e.preventDefault();
-        const { error } = await sb.from('car_issues_backlog').insert({
+        const payload = {
           vehicle_id: state.vehicleId,
           title: $('i-title').value.trim(),
           priority: $('i-prio').value,
-          notes: $('i-notes').value.trim()
+          notes: $('i-notes').value.trim(),
+          status: 'open'
+        };
+        const res = await writeOrQueue({
+          table: 'car_issues_backlog', action: 'insert', payload,
+          onLocal: () => state.issues.unshift({ id: 'tmp_' + Date.now(), ...payload })
         });
-        if (error) return toast(error.message, true);
+        if (!res.ok) return toast(res.error.message, true);
         closeModal();
-        toast('Přidáno do backlogu');
-        loadVehicleData();
+        toast(res.offline ? 'Závada uložena offline' : 'Přidáno do backlogu');
+        if (!res.offline) loadVehicleData();
       };
     };
 
     window.toggleIssue = async (id, status) => {
-      await sb.from('car_issues_backlog').update({ status: status === 'open' ? 'resolved' : 'open' }).eq('id', id);
-      loadVehicleData();
+      const next = status === 'open' ? 'resolved' : 'open';
+      const item = state.issues.find((i) => i.id === id);
+      if (String(id).startsWith('tmp_')) {
+        if (item) item.status = next;
+        saveCache();
+        return renderTab();
+      }
+      const res = await writeOrQueue({
+        table: 'car_issues_backlog', action: 'update', matchId: id, payload: { status: next },
+        onLocal: () => { if (item) item.status = next; }
+      });
+      if (!res.offline) loadVehicleData();
     };
 
     window.openTireModal = () => {
@@ -985,7 +1217,7 @@
       `);
       $('tire-form').onsubmit = async (e) => {
         e.preventDefault();
-        const { error } = await sb.from('car_tires').insert({
+        const payload = {
           vehicle_id: state.vehicleId,
           season: $('t-sea').value,
           brand_model: $('t-brand').value.trim(),
@@ -993,15 +1225,20 @@
           dot_code: $('t-dot').value.trim(),
           tread_depth_mm: parseFloat($('t-tr').value) || null,
           storage_location: $('t-loc').value.trim()
+        };
+        const res = await writeOrQueue({
+          table: 'car_tires', action: 'insert', payload,
+          onLocal: () => state.tires.push({ id: 'tmp_' + Date.now(), total_km: 0, is_mounted: false, ...payload })
         });
-        if (error) return toast(error.message, true);
+        if (!res.ok) return toast(res.error.message, true);
         closeModal();
-        toast('Sada uložena');
-        loadVehicleData();
+        toast(res.offline ? 'Sada uložena offline' : 'Sada uložena');
+        if (!res.offline) loadVehicleData();
       };
     };
 
     window.mountTire = async (tireId) => {
+      if (!navigator.onLine) return toast('Přezutí pneu proveď až budeš online', true);
       const odo = currentVehicle().current_odometer || 0;
       const old = state.tires.find((t) => t.is_mounted);
       if (old) {
@@ -1014,6 +1251,7 @@
     };
 
     window.openDocModal = () => {
+      if (!navigator.onLine) return toast('Nahrávání dokumentů vyžaduje připojení k internetu', true);
       openModal(`
         <h3>Nahrát dokument</h3>
         <form id="doc-form">
@@ -1043,6 +1281,7 @@
     };
 
     window.openDoc = async (path) => {
+      if (!navigator.onLine) return toast('Otevření dokumentu vyžaduje internet', true);
       const { data, error } = await sb.storage.from('car-docs').createSignedUrl(path, 300);
       if (error || !data?.signedUrl) return toast('Nepodařilo se otevřít soubor', true);
       window.open(data.signedUrl, '_blank');
@@ -1050,9 +1289,20 @@
 
     window.deleteItem = async (table, id) => {
       if (!confirm('Opravdu smazat?')) return;
-      await sb.from(table).delete().eq('id', id);
-      toast('Smazáno');
-      loadVehicleData();
+      if (String(id).startsWith('tmp_')) return toast('Záznam čeká na synchronizaci, smaž ho po připojení', true);
+      const res = await writeOrQueue({
+        table, action: 'delete', matchId: id,
+        onLocal: () => {
+          state.rules = state.rules.filter((x) => x.id !== id);
+          state.services = state.services.filter((x) => x.id !== id);
+          state.fuels = state.fuels.filter((x) => x.id !== id);
+          state.tires = state.tires.filter((x) => x.id !== id);
+          state.issues = state.issues.filter((x) => x.id !== id);
+          state.docs = state.docs.filter((x) => x.id !== id);
+        }
+      });
+      toast(res.offline ? 'Smazání uloženo offline' : 'Smazáno');
+      if (!res.offline) loadVehicleData();
     };
 
     initAuth();
